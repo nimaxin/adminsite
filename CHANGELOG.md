@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.8.1
+
+A small release: on a record page, "and 93 more" after a link to many now shows the rest, 100 at a
+time, and names the records in the order the linked view's list starts in.
 
 Before upgrading:
 
