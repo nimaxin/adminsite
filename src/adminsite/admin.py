@@ -22,7 +22,7 @@ from adminsite._http.actions import run_action
 from adminsite._http.activity import activity
 from adminsite._http.csrf import TOKEN_HEADER, is_valid
 from adminsite._http.dashboard import index
-from adminsite._http.detail import detail
+from adminsite._http.detail import detail, more_links
 from adminsite._http.editing import (
     create_form,
     create_record,
@@ -685,6 +685,11 @@ class Admin:
                 "/{view}/{key}",
                 self._handler(detail),
                 name="detail",
+            ),
+            Route(
+                "/{view}/{key}/linked/{path}",
+                self._handler(more_links),
+                name="more_links",
             ),
             Route(
                 "/{view}/{key}/edit",

@@ -2,8 +2,15 @@
 
 ## Unreleased
 
+Before upgrading:
+
+- A project that overrides `detail.html` keeps the plain "and 93 more" until it starts its copy
+  again from the new one.
+
 What changed:
 
+- On a record page, the "and 93 more" after a link to many is a button: a click names the next 100
+  records in its place, so every record the link holds can be reached from the page (#123).
 - A link to many on a record page names its records in the order the linked view's list starts
   in, its `fields_default_sort`, so newest first where that list starts so. It went by key before,
   which put the oldest first. A relationship's own `order_by` still comes first.

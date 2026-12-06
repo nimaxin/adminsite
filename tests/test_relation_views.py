@@ -9,7 +9,7 @@ from sqlalchemy import create_engine, select
 from starlette.applications import Starlette
 from starlette.requests import Request
 
-from adminsite import Admin, Descending, Inline, ModelView, Statement
+from adminsite import Admin, Descending, Inline, ModelView, Permission, Statement
 from adminsite.database import Database
 from adminsite.exceptions import AdminSiteError
 from adminsite.fields import ComputedField, RelationField
@@ -236,6 +236,160 @@ class TestAToManyLinkOnTheRecordPage:
         assert all("limit" in item or "count(" in item for item in orders)
 
 
+async def add_orders(database: Database, customer: int, count: int) -> list[int]:
+    """Give a customer this many more orders, and answer all of theirs by key."""
+    async with database.session() as session:
+        for day in range(count):
+            await session.add(
+                Order(
+                    customer_id=customer,
+                    status=OrderStatus.PENDING,
+                    created_at=datetime(2026, 8, day % 28 + 1),
+                )
+            )
+        await session.commit()
+        hers = select(Order.id).where(Order.customer_id == customer).order_by(Order.id)
+        return [int(key) for key in (await session.scalars(hers)).all()]
+
+
+def keys_named(text: str) -> list[int]:
+    """The orders a page or a part of one names, in order."""
+    return [int(key) for key in re.findall(r"Order #(\d+)\b", text)]
+
+
+class CustomerFormOnlyView(ModelView[Customer]):
+    """Orders on the form, kept off the record page."""
+
+    name = "customers_on_forms"
+    fields = ["name", "orders"]
+    exclude_fields_from_detail = ["orders"]
+
+
+class CustomerWithoutPageView(ModelView[Customer]):
+    """Customers listed, with no record page for anyone."""
+
+    name = "customers_listed"
+    fields = ["name", "orders"]
+
+    async def allows(
+        self, action: Permission | str, *, request: Request, record: Any = None
+    ) -> bool:
+        return action != Permission.VIEW_DETAIL
+
+
+class TestTheRestOfALinkToMany:
+    async def test_the_count_is_a_button_that_reads_the_rest(
+        self, client: httpx.AsyncClient, database: Database
+    ) -> None:
+        lena, _order = await customer_and_order(database, "lena@fischer.de")
+        keys = await add_orders(database, lena, 130)
+
+        page = await client.get(f"/admin/customers/{lena}")
+
+        button = re.search(
+            r'<button [^>]*hx-get="([^"]+)"[^>]*>and ([\d,]+) more</button>', page.text
+        )
+        assert button is not None
+        assert button.groups() == (
+            f"/admin/customers/{lena}/linked/orders?shown=20",
+            f"{len(keys) - 20:,}",
+        )
+        # The space before it stays outside the button, where it shows.
+        assert f"Order #{keys[19]}</a><span> <button" in page.text
+        assert "autofocus" not in page.text
+
+    async def test_a_click_names_the_next_hundred_in_its_place(
+        self, client: httpx.AsyncClient, database: Database
+    ) -> None:
+        lena, _order = await customer_and_order(database, "lena@fischer.de")
+        keys = await add_orders(database, lena, 130)
+
+        more = await client.get(f"/admin/customers/{lena}/linked/orders?shown=20")
+
+        assert more.status_code == 200
+        assert more.text.startswith(", <a ")
+        assert keys_named(more.text) == keys[20:120]
+        assert f'href="/admin/orders/{keys[20]}">' not in more.text
+        assert f'href="/admin/orders/{keys[20]}" autofocus>' in more.text
+        assert more.text.count("autofocus") == 1
+        assert f'hx-get="/admin/customers/{lena}/linked/orders?shown=120"' in more.text
+        assert f">and {len(keys) - 120:,} more</button>" in more.text
+
+    async def test_the_last_click_names_what_is_left(
+        self, client: httpx.AsyncClient, database: Database
+    ) -> None:
+        lena, _order = await customer_and_order(database, "lena@fischer.de")
+        keys = await add_orders(database, lena, 130)
+
+        more = await client.get(f"/admin/customers/{lena}/linked/orders?shown=120")
+
+        assert keys_named(more.text) == keys[120:]
+        assert "<button" not in more.text
+
+    async def test_a_click_reads_two_small_queries(
+        self, client: httpx.AsyncClient, backend: Backend
+    ) -> None:
+        lena, _order = await customer_and_order(backend.database, "lena@fischer.de")
+        keys = await add_orders(backend.database, lena, 130)
+
+        with count_queries(backend) as queries:
+            more = await client.get(f"/admin/customers/{lena}/linked/orders?shown=20")
+
+        assert keys_named(more.text) == keys[20:120]
+        orders = [
+            item.lower() for item in queries.statements if "from orders" in item.lower()
+        ]
+        assert len(orders) == 2
+        assert all("limit" in item or "count(" in item for item in orders)
+
+    async def test_a_number_it_cannot_use_starts_from_the_first(
+        self, client: httpx.AsyncClient, backend: Backend
+    ) -> None:
+        lena, _order = await customer_and_order(backend.database, "lena@fischer.de")
+        keys = await add_orders(backend.database, lena, 5)
+        address = f"/admin/customers/{lena}/linked/orders"
+
+        for shown in ("many", "-3"):
+            more = await client.get(f"{address}?shown={shown}")
+            assert keys_named(more.text) == keys
+        beyond = await client.get(f"{address}?shown={10**30}")
+        assert beyond.status_code == 200
+        assert beyond.text.strip() == ""
+
+    async def test_a_record_the_view_keeps_out_is_missing(
+        self, client: httpx.AsyncClient, database: Database
+    ) -> None:
+        jonas, _order = await customer_and_order(database, "jonas@berg.se")
+
+        more = await client.get(f"/admin/customers/{jonas}/linked/orders?shown=0")
+
+        assert more.status_code == 404
+
+    async def test_only_a_link_to_many_on_the_record_page_is_read(
+        self, client: httpx.AsyncClient, database: Database
+    ) -> None:
+        lena, _order = await customer_and_order(database, "lena@fischer.de")
+
+        for path in ("email", "nothing", "orders.status"):
+            more = await client.get(f"/admin/customers/{lena}/linked/{path}?shown=0")
+            assert more.status_code == 404
+        async with serve(database, CustomerFormOnlyView, OrderView) as other:
+            more = await other.get(
+                f"/admin/customers_on_forms/{lena}/linked/orders?shown=0"
+            )
+        assert more.status_code == 404
+
+    async def test_it_needs_the_record_page(self, database: Database) -> None:
+        lena, _order = await customer_and_order(database, "lena@fischer.de")
+
+        async with serve(database, CustomerWithoutPageView, OrderView) as client:
+            more = await client.get(
+                f"/admin/customers_listed/{lena}/linked/orders?shown=0"
+            )
+
+        assert more.status_code == 403
+
+
 class OpenOrderView(ModelView[Order]):
     """Every order but the refunded ones."""
 
@@ -289,6 +443,35 @@ class TestAToManyLinkThroughAScopedView:
         assert not named & set(refunded)
         orders = [item for item in queries.statements if "FROM orders" in item]
         assert len(orders) == 2
+
+    async def test_a_click_names_only_what_the_scope_shows(
+        self, open_orders: httpx.AsyncClient, database: Database
+    ) -> None:
+        aisha, _order = await customer_and_order(database, "aisha@khan.co.uk")
+        async with database.session() as session:
+            for day in range(1, 41):
+                status = OrderStatus.PAID if day % 4 else OrderStatus.REFUNDED
+                await session.add(
+                    Order(
+                        customer_id=aisha,
+                        status=status,
+                        created_at=datetime(2026, 8, day % 28 + 1),
+                    )
+                )
+            await session.commit()
+        orders = await orders_by_status(database, aisha)
+        held = sorted(
+            key
+            for status, keys in orders.items()
+            if status is not OrderStatus.REFUNDED
+            for key in keys
+        )
+
+        more = await open_orders.get(f"/admin/customers/{aisha}/linked/orders?shown=20")
+
+        assert len(held) > 20
+        assert keys_named(more.text) == held[20:]
+        assert "<button" not in more.text
 
 
 class PaidOrderView(ModelView[Order]):
@@ -428,33 +611,49 @@ class NewestOrderView(ModelView[Order]):
     fields_default_sort = [Descending(Order.created_at)]
 
 
+async def orders_by_day(database: Database, customer: int) -> list[int]:
+    """Give a customer an order on each of 25 days, and answer theirs newest first."""
+    async with database.session() as session:
+        for day in range(1, 26):
+            await session.add(
+                Order(
+                    customer_id=customer,
+                    status=OrderStatus.PENDING,
+                    created_at=datetime(2026, 8, day),
+                )
+            )
+        await session.commit()
+        newest = (
+            select(Order.id)
+            .where(Order.customer_id == customer)
+            .order_by(Order.created_at.desc(), Order.id)
+        )
+        return [int(key) for key in (await session.scalars(newest)).all()]
+
+
 class TestAToManyLinkInTheOrderOfItsView:
     async def test_it_names_them_as_the_linked_list_starts(
         self, backend: Backend
     ) -> None:
         lena, _order = await customer_and_order(backend.database, "lena@fischer.de")
-        async with backend.database.session() as session:
-            for day in range(1, 26):
-                await session.add(
-                    Order(
-                        customer_id=lena,
-                        status=OrderStatus.PENDING,
-                        created_at=datetime(2026, 8, day),
-                    )
-                )
-            await session.commit()
-            newest = (
-                select(Order.id)
-                .where(Order.customer_id == lena)
-                .order_by(Order.created_at.desc(), Order.id)
-            )
-            keys = [int(key) for key in (await session.scalars(newest)).all()]
+        keys = await orders_by_day(backend.database, lena)
 
         async with serve(backend.database, CustomerView, NewestOrderView) as client:
             page = await client.get(f"/admin/customers/{lena}")
 
         shown = [int(key) for key in re.findall(r"Order #(\d+)\b", page.text)]
         assert shown == keys[:20]
+
+    async def test_a_click_carries_on_in_that_order(self, database: Database) -> None:
+        lena, _order = await customer_and_order(database, "lena@fischer.de")
+        keys = await orders_by_day(database, lena)
+
+        async with serve(database, CustomerView, NewestOrderView) as client:
+            more = await client.get(f"/admin/customers/{lena}/linked/orders?shown=20")
+
+        assert [int(key) for key in re.findall(r"Order #(\d+)\b", more.text)] == (
+            keys[20:]
+        )
 
     async def test_without_a_sort_it_goes_by_key(self, database: Database) -> None:
         lena, _order = await customer_and_order(database, "lena@fischer.de")

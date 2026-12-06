@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import Response
 
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "HISTORY_LIMIT",
+    "MANY_LINKS_MORE",
     "MANY_LINKS_SHOWN",
     "LinkedMany",
     "computed_needs",
@@ -32,6 +34,8 @@ __all__ = [
     "link_urls",
     "many_links",
     "many_links_named",
+    "more_links",
+    "read_shown",
     "view_that_opens",
 ]
 
@@ -132,6 +136,9 @@ async def detail(admin: "Admin", request: Request) -> Response:
 # says how many more there are.
 MANY_LINKS_SHOWN = 20
 
+# How many more each click on that "and N more" names, in its place.
+MANY_LINKS_MORE = 100
+
 
 def many_links(
     view: ModelView[Any], paths: Sequence[str], request: Request
@@ -163,11 +170,13 @@ def computed_needs(view: ModelView[Any], paths: Sequence[str]) -> set[str]:
 
 @dataclass(frozen=True)
 class LinkedMany:
-    """The first records a link to many holds, and how many more it holds."""
+    """Some of the records a link to many holds, and how many more it holds."""
 
     # Each record's name, and its page, or "" where no view opens it.
     names: list[tuple[str, str]]
     more: int
+    # Where the records after these are read from.
+    more_url: str = ""
 
     @property
     def text(self) -> str:
@@ -177,6 +186,23 @@ class LinkedMany:
             text += _(" and {count} more", count=format_number(self.more))
         return text
 
+    @property
+    def more_words(self) -> tuple[str, str]:
+        """How many more there are: the space before the words, then the words.
+
+        The words are a button, and a space at the start of one does not show.
+        """
+        text = _(" and {count} more", count=format_number(self.more))
+        words = text.lstrip()
+        return text[: len(text) - len(words)], words.rstrip()
+
+    @property
+    def first_link(self) -> int | None:
+        """Where the first name that opens a page stands, or None if none does."""
+        return next(
+            (index for index, (_name, url) in enumerate(self.names) if url), None
+        )
+
 
 async def many_links_named(
     admin: "Admin",
@@ -184,11 +210,18 @@ async def many_links_named(
     record: Any,
     paths: set[str],
     request: Request,
+    *,
+    offset: int = 0,
+    limit: int = MANY_LINKS_SHOWN,
 ) -> dict[str, LinkedMany]:
-    """The first records of each to-many link, named, each with its own page."""
+    """Some records of each to-many link, named, each with its own page.
+
+    The first ones, or those after `offset`, which "and N more" asks for.
+    """
     if not paths:
         return {}
     urls = Urls(request)
+    key = view._fields.identity_of(record)
     shown = {}
     async with admin.database.session() as session:
         for path in sorted(paths):
@@ -196,7 +229,7 @@ async def many_links_named(
             if not isinstance(item, RelationField):
                 continue
             held, total = await view._reader.fetch_related(
-                session, record, path, limit=MANY_LINKS_SHOWN, request=request
+                session, record, path, limit=limit, offset=offset, request=request
             )
             names = [
                 (
@@ -207,8 +240,52 @@ async def many_links_named(
                 )
                 for one, opener in held
             ]
-            shown[path] = LinkedMany(names, total - len(held))
+            reached = offset + len(held)
+            shown[path] = LinkedMany(
+                names,
+                max(total - reached, 0),
+                urls.more_links(view, key, path, shown=reached),
+            )
     return shown
+
+
+async def more_links(admin: "Admin", request: Request) -> Response:
+    """The next records of a link to many, which take the place of its "and N more".
+
+    A link this user does not see on the record's page answers as missing,
+    so the address tells nobody which fields the page keeps from them.
+    """
+    view = find_view(admin, request)
+    await view._ensure(Permission.VIEW_DETAIL, request=request)
+    path = request.path_params["path"]
+    record = await load_or_404(admin, view, request, paths=[])
+    on_page = view._pages.detail_fields(request, record)
+    if path not in many_links(view, on_page, request):
+        raise HTTPException(
+            status_code=404, detail=_("No field at {path}.", path=repr(path))
+        )
+    found = await many_links_named(
+        admin,
+        view,
+        record,
+        {path},
+        request,
+        offset=read_shown(request),
+        limit=MANY_LINKS_MORE,
+    )
+    return await admin.render(
+        "_many_links.html", request, {"linked": found[path], "continued": True}
+    )
+
+
+def read_shown(request: Request) -> int:
+    """How many records of the link the page shows already, as the URL says."""
+    try:
+        shown = int(request.query_params.get("shown", "0"))
+    except ValueError:
+        return 0
+    # Past this, a database may refuse the offset rather than find nothing.
+    return min(max(shown, 0), 2**31 - 1)
 
 
 async def link_urls(
