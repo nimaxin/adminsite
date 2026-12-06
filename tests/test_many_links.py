@@ -156,6 +156,13 @@ class TestTheOrderPicked:
         assert chips(answer) == ["Weather", "Culture"]
 
 
+class TagsByNameView(ModelView[Tag]):
+    """The tags, listed by name, which would put Breaking news first."""
+
+    record_title = "{name}"
+    fields_default_sort = [Tag.name]
+
+
 class TestTheRecordPage:
     async def test_it_names_them_in_the_order_they_are_kept(
         self, client: httpx.AsyncClient, keys: dict[str, str]
@@ -171,6 +178,20 @@ class TestTheRecordPage:
 
         science = keys["Science and technology"]
         assert f'href="/admin/tags/{science}">Science and technology</a>' in page.text
+
+    async def test_the_links_own_order_wins_over_the_sort_of_its_view(
+        self, database: Database, keys: dict[str, str]
+    ) -> None:
+        admin = Admin(database, views=[ArticleView, TagsByNameView], secret_key="s")
+        app = Starlette()
+        app.mount("/admin", admin)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            page = await client.get(f"/admin/articles/{keys['article']}")
+
+        assert "Science and technology, Breaking news" in text_of(page)
 
 
 class PublicTagView(ModelView[Tag]):

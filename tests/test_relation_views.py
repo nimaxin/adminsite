@@ -9,7 +9,7 @@ from sqlalchemy import create_engine, select
 from starlette.applications import Starlette
 from starlette.requests import Request
 
-from adminsite import Admin, Inline, ModelView, Statement
+from adminsite import Admin, Descending, Inline, ModelView, Statement
 from adminsite.database import Database
 from adminsite.exceptions import AdminSiteError
 from adminsite.fields import ComputedField, RelationField
@@ -418,6 +418,64 @@ class TestAToManyLinkSeveralViewsCouldOpen:
 
         assert named(page) == {refunded}
         assert f'href="/admin/refunds/{refunded}">' in page.text
+
+
+class NewestOrderView(ModelView[Order]):
+    """The orders, newest first."""
+
+    name = "newest_orders"
+    record_title = "Order #{id}"
+    fields_default_sort = [Descending(Order.created_at)]
+
+
+class TestAToManyLinkInTheOrderOfItsView:
+    async def test_it_names_them_as_the_linked_list_starts(
+        self, backend: Backend
+    ) -> None:
+        lena, _order = await customer_and_order(backend.database, "lena@fischer.de")
+        async with backend.database.session() as session:
+            for day in range(1, 26):
+                await session.add(
+                    Order(
+                        customer_id=lena,
+                        status=OrderStatus.PENDING,
+                        created_at=datetime(2026, 8, day),
+                    )
+                )
+            await session.commit()
+            newest = (
+                select(Order.id)
+                .where(Order.customer_id == lena)
+                .order_by(Order.created_at.desc(), Order.id)
+            )
+            keys = [int(key) for key in (await session.scalars(newest)).all()]
+
+        async with serve(backend.database, CustomerView, NewestOrderView) as client:
+            page = await client.get(f"/admin/customers/{lena}")
+
+        shown = [int(key) for key in re.findall(r"Order #(\d+)\b", page.text)]
+        assert shown == keys[:20]
+
+    async def test_without_a_sort_it_goes_by_key(self, database: Database) -> None:
+        lena, _order = await customer_and_order(database, "lena@fischer.de")
+        async with database.session() as session:
+            for day in range(1, 26):
+                await session.add(
+                    Order(
+                        customer_id=lena,
+                        status=OrderStatus.PENDING,
+                        created_at=datetime(2026, 8, 26 - day),
+                    )
+                )
+            await session.commit()
+            hers = select(Order.id).where(Order.customer_id == lena).order_by(Order.id)
+            keys = [int(key) for key in (await session.scalars(hers)).all()]
+
+        async with serve(database, CustomerView, OrderView) as client:
+            page = await client.get(f"/admin/customers/{lena}")
+
+        shown = [int(key) for key in re.findall(r"Order #(\d+)\b", page.text)]
+        assert shown == keys[:20]
 
 
 class CustomerFormView(ModelView[Customer]):

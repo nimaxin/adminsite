@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+What changed:
+
+- A link to many on a record page names its records in the order the linked view's list starts
+  in, its `fields_default_sort`, so newest first where that list starts so. It went by key before,
+  which put the oldest first. A relationship's own `order_by` still comes first.
+
 ## 0.8.0
 
 A choice or a link to one record with many options is now a picker on forms, as a choice filter is

@@ -416,12 +416,16 @@ class SQLAlchemyRepository(Generic[M]):
         path: str,
         *,
         limit: int,
+        offset: int = 0,
         scope: Scope | None = None,
+        order: Scope | None = None,
     ) -> tuple[Sequence[Any], int]:
-        """The first records a to-many link holds, and how many it holds in all.
+        """Some of the records a to-many link holds, and how many it holds in all.
 
         Two small queries, however many records the link holds. With a
-        scope, both leave out the records it leaves out.
+        scope, both leave out the records it leaves out. The records come in
+        the relationship's own order, or else as `order` sorts them, and
+        `offset` skips the first of them.
         """
         link = getattr(self.model, path)
         relation = link.property
@@ -449,9 +453,16 @@ class SQLAlchemyRepository(Generic[M]):
         counting = select(func.count()).select_from(
             first.with_only_columns(*target.primary_key).subquery()
         )
-        # The key after the relationship's own order keeps the rest steady.
-        ordering = relation.order_by or ()
-        first = first.order_by(*ordering, *target.primary_key).limit(limit)
+        # The relationship's own order wins, as the form keeps it. The key
+        # after it keeps the rest steady, so each batch carries on the last.
+        if relation.order_by or order is None:
+            ordering = relation.order_by or ()
+            first = first.order_by(*ordering, *target.primary_key)
+        else:
+            first = order(first)
+        if offset:
+            first = first.offset(offset)
+        first = first.limit(limit)
         records = list((await session.scalars(first)).all())
         total = await session.scalar(counting)
         return records, int(total or 0)

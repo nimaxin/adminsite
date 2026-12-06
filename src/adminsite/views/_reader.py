@@ -296,15 +296,18 @@ class Reader(Generic[M]):
         path: str,
         *,
         limit: int,
+        offset: int = 0,
         request: Request,
     ) -> "tuple[list[tuple[Any, ModelView[Any] | None]], int]":
-        """The first records a to-many link of this record holds, and the total.
+        """Some of the records a to-many link of this record holds, and the total.
 
         Read as the list reads a link: through the view it names, or else
         through every view of the linked model, so a record any of them
         holds is named and counted, and one that none holds is left out.
-        Each record comes with the view that opens it, or None. A model no
-        view shows is read directly.
+        They come in the relationship's own order, or else in the order the
+        list of the view that opens them starts in, and `offset` skips the
+        first of them. Each record comes with the view that opens it, or
+        None. A model no view shows is read directly.
         """
         await self._view._ensure(Permission.VIEW_DETAIL, request=request, record=record)
         targets = self._linked_views(path, self._schema.relations[path].target)
@@ -313,10 +316,29 @@ class Reader(Generic[M]):
             record,
             path,
             limit=limit,
+            offset=offset,
             scope=self._held_by_any(targets, request),
+            order=self._list_order(targets, request),
         )
         openers = await self._views_that_open(session, targets, records, request)
         return list(zip(records, openers, strict=True)), total
+
+    def _list_order(
+        self, targets: "Sequence[ModelView[Any]]", request: Request
+    ) -> Scope | None:
+        """The order the first of these views starts its list in, or None for its key.
+
+        Its links open in that view, so its records come as its list puts
+        them, newest first where it starts that way.
+        """
+        if not targets:
+            return None
+        target = targets[0]
+        sorts = target._pages.default_sort(request)
+        if not sorts:
+            return None
+        spec = QuerySpec(sort=sorts)
+        return lambda statement: target._repository.apply_sort(statement, spec)
 
     def _held_by_any(
         self, targets: "Sequence[ModelView[Any]]", request: Request

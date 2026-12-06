@@ -321,6 +321,8 @@ class UserView(ModelView[User]):
 ```
 
 A link to many records, such as `invoices`, names the first 20 and says how many more there are.
+They come in the relationship's `order_by`, or else in the order the linked view's list starts in,
+its [`fields_default_sort`][adminsite.ModelView.fields_default_sort].
 
 ### Arrange the fields
 
