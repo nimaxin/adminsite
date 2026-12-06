@@ -177,7 +177,9 @@ class ModelView(Generic[M]):
     """The order the list starts in.
 
     `Descending(Order.created_at)`, or `"-created_at"`, sorts newest first.
-    Left empty, the list goes by the record's key.
+    Left empty, the list goes by the record's key. Another record's page
+    names these records in this order too, where a link to many reaches
+    them and its relationship has no `order_by` of its own.
     """
 
     list_filters: Sequence[ColumnReference | SQLFilter[M]] = ()

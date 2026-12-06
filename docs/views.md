@@ -320,7 +320,10 @@ class UserView(ModelView[User]):
     exclude_fields_from_edit = [User.signed_up_at, User.invoices]
 ```
 
-A link to many records, such as `invoices`, names the first 20 and says how many more there are.
+A link to many records, such as `invoices`, names the first 20 and says how many more there are,
+which shows the next 100 when clicked. They come in the relationship's `order_by`, or else in the
+order the linked view's list starts in, its
+[`fields_default_sort`][adminsite.ModelView.fields_default_sort].
 
 ### Arrange the fields
 

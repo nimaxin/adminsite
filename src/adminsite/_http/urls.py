@@ -61,6 +61,12 @@ class Urls:
         """The page showing one record."""
         return f"{self.base}/{view.name}/{key}"
 
+    def more_links(
+        self, view: ModelView[Any], key: str, path: str, *, shown: int
+    ) -> str:
+        """Where a record page reads the records of a link after the `shown` first."""
+        return f"{self.base}/{view.name}/{key}/linked/{path}?shown={shown}"
+
     def edit(self, view: ModelView[Any], key: str) -> str:
         """The page for changing one record."""
         return f"{self.base}/{view.name}/{key}/edit"

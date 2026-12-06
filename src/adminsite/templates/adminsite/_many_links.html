@@ -1,0 +1,19 @@
+{#- The names a link to many holds, each opening its own page, then how many
+    more there are, as a button that reads the next ones in its place. The
+    space before the button goes with it, so the names that come carry on
+    the list. Those start with a comma, and the first that opens a page
+    takes the focus from the button it replaces. -#}
+{%- for name, opens in linked.names -%}
+  {%- if continued or not loop.first %}, {% endif -%}
+  {%- if opens -%}
+    <a class="text-link hover:underline" href="{{ opens }}"{% if continued and loop.index0 == linked.first_link %} autofocus{% endif %}>{{ name }}</a>
+  {%- else -%}
+    {{ name }}
+  {%- endif -%}
+{%- endfor -%}
+{%- if linked.more > 0 -%}
+  {%- set lead, words = linked.more_words -%}
+  <span>{{ lead }}<button type="button" class="cursor-pointer font-medium text-link hover:underline"
+          hx-get="{{ linked.more_url }}" hx-target="closest span" hx-swap="outerHTML"
+          {%- if continued and linked.first_link is none %} autofocus{% endif %}>{{ words }}</button></span>
+{%- endif -%}
