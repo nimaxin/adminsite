@@ -8,10 +8,11 @@ from typing import Any, Literal
 import httpx
 import pytest
 from pydantic import BaseModel
+from sqlalchemy import false
 from starlette.applications import Starlette
+from starlette.requests import Request
 
-from adminsite import Admin, Inline, ModelView
-from adminsite._http.form_rows import SEARCHABLE_OVER, Choice, FormRow
+from adminsite import Admin, Inline, ModelView, Statement
 from adminsite.actions import Selection, action
 from adminsite.database import Database
 from adminsite.fields import EnumField, JSONField, RelationField
@@ -71,9 +72,25 @@ class OrderItemView(ModelView[OrderItem]):
     fields = ["product", "quantity"]
 
 
+class NoProductView(ModelView[Product]):
+    """Products, none of which anyone may see."""
+
+    fields = ["name"]
+
+    def scope_query(self, statement: Statement, *, request: Request) -> Statement:
+        return statement.where(false())
+
+
 class OrderView(ModelView[Order]):
     fields = ["note"]
     inlines = (Inline("items", fields=("product", "quantity")),)
+
+
+class StatusView(ModelView[Order]):
+    """An order's status, one of a few, changed from the list as well."""
+
+    fields = ["id", "status"]
+    inline_editable_fields = ["status"]
 
 
 class ShippingView(ModelView[Order]):
@@ -102,28 +119,47 @@ class SettingView(ModelView[Setting]):
     fields = ["name", JSONField("options", schema=Delivery)]
 
 
-@pytest.fixture
-async def more_products(database: Database) -> Database:
-    """Products enough that a select of them is long, too few to search."""
+class Parcel(BaseModel):
+    speed: Literal["slow", "normal", "fast"] = "normal"
+
+
+class ParcelView(ModelView[Setting]):
+    fields = ["name", JSONField("options", schema=Parcel)]
+
+
+async def add_products(database: Database, count: int) -> None:
     async with database.session() as session:
-        for number in range(20):
+        for number in range(count):
             await session.add(
                 Product(name=f"Spare part {number}", price=Decimal("1.00"))
             )
         await session.commit()
+
+
+@pytest.fixture
+async def more_products(database: Database) -> Database:
+    """Products enough that a select of them is long, too few to search."""
+    await add_products(database, 20)
     return database
 
 
-def serve(database: Database, view: type[ModelView[Any]]) -> httpx.AsyncClient:
+def serve(
+    database: Database, *views: type[ModelView[Any]], **settings: Any
+) -> httpx.AsyncClient:
     app = Starlette()
-    app.mount("/admin", Admin(database, views=[view], secret_key="for-the-session"))
+    app.mount(
+        "/admin",
+        Admin(database, views=views, secret_key="for-the-session", **settings),
+    )
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     )
 
 
-async def page_of(database: Database, view: type[ModelView[Any]], url: str) -> str:
-    async with serve(database, view) as client:
+async def page_of(
+    database: Database, view: type[ModelView[Any]], url: str, **settings: Any
+) -> str:
+    async with serve(database, view, **settings) as client:
         page = await client.get(url)
     assert page.status_code == 200
     return page.text
@@ -164,17 +200,95 @@ async def note_of(database: Database, key: int) -> str | None:
 
 ONE_IN_THE_PAGE = "'recordPicker({multiple: false, ordered: false, local: true,"
 
+# A list of a few options in each place a dropdown is drawn: the view, the
+# page and the field.
+SHORT_LISTS = [
+    pytest.param(
+        customers_with(FEW), "/admin/customers/1/edit", "region", id="a choice"
+    ),
+    pytest.param(OrderItemView, "/admin/order_items/1/edit", "product", id="a link"),
+    pytest.param(
+        OrderView, "/admin/orders/1/edit", "items-0-product", id="an inline row"
+    ),
+    pytest.param(ShippingView, "/admin/orders", "product", id="an action dialog"),
+    pytest.param(StatusView, "/admin/orders/1/edit/status", "status", id="a list cell"),
+    pytest.param(
+        ParcelView, "/admin/settings/1/edit", "options.speed", id="a document"
+    ),
+]
 
-class TestWhenToPick:
-    def test_past_the_options_a_select_holds(self) -> None:
-        field = EnumField("region", choices=REGIONS)
 
-        def offering(count: int) -> FormRow:
-            choices = [Choice(f"V{one}", f"Value {one}") for one in range(count)]
-            return FormRow("region", field, choices=choices)
+class TestMinOptionsForDropdownSearch:
+    async def test_it_is_eleven_unless_the_admin_says(self, database: Database) -> None:
+        url = "/admin/customers/1/edit"
+        ten = await page_of(database, customers_with(REGIONS[:10]), url)
+        eleven = await page_of(database, customers_with(REGIONS[:11]), url)
 
-        assert offering(SEARCHABLE_OVER + 1).many_choices is True
-        assert offering(SEARCHABLE_OVER).many_choices is False
+        assert has_select(ten, "region")
+        assert picker_for(eleven, "region").startswith(ONE_IN_THE_PAGE)
+
+    @pytest.mark.parametrize(("view", "url", "name"), SHORT_LISTS)
+    async def test_zero_gives_every_dropdown_a_search_box(
+        self, database: Database, view: type[ModelView[Any]], url: str, name: str
+    ) -> None:
+        usual = await page_of(database, view, url)
+        searched = await page_of(database, view, url, min_options_for_dropdown_search=0)
+        controls = Controls()
+        controls.feed(searched)
+
+        assert has_select(usual, name)
+        assert not has_select(searched, name)
+        assert picker_for(searched, name).startswith(ONE_IN_THE_PAGE)
+        assert controls.unnamed() == []
+
+    async def test_zero_gives_a_link_with_nothing_to_choose_a_search_box(
+        self, database: Database
+    ) -> None:
+        # So the form keeps its look when the first record is added.
+        async with serve(
+            database,
+            OrderItemView,
+            NoProductView,
+            min_options_for_dropdown_search=0,
+        ) as client:
+            page = await client.get("/admin/order_items/new")
+
+        assert picker_for(page.text, "product").startswith(ONE_IN_THE_PAGE)
+        assert options_in(page.text, "product") == 0
+
+    async def test_a_higher_number_keeps_a_longer_list_a_select(
+        self, more_products: Database
+    ) -> None:
+        choice = await page_of(
+            more_products,
+            customers_with(REGIONS),
+            "/admin/customers/1/edit",
+            min_options_for_dropdown_search=len(REGIONS) + 1,
+        )
+        link = await page_of(
+            more_products,
+            OrderItemView,
+            "/admin/order_items/1/edit",
+            min_options_for_dropdown_search=24,
+        )
+
+        assert has_select(choice, "region")
+        assert has_select(link, "product")
+
+    async def test_a_link_among_over_a_hundred_is_searched_whatever_the_number(
+        self, database: Database
+    ) -> None:
+        await add_products(database, 100)
+
+        page = await page_of(
+            database,
+            OrderItemView,
+            "/admin/order_items/1/edit",
+            min_options_for_dropdown_search=1000,
+        )
+
+        assert "local: false" in picker_for(page, "product")
+        assert "/lookup/product" in page
 
 
 class TestAChoice:

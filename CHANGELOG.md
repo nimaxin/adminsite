@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+Before upgrading:
+
+- A project that overrides `widgets/select.html` or `widgets/relation.html` should start its copy
+  again from the new one. An old copy draws long lists without their search box.
+
+What changed:
+
+- `Admin(min_options_for_dropdown_search=0)` gives every dropdown on a form a search box, however
+  few options it has (#125). The number is how many options a dropdown needs to get the box. It is
+  11 unless you say, as before, and a higher one keeps longer lists as plain selects. It counts for
+  a choice and a link to one record, in inline rows, action dialogs, the editor a list cell opens
+  and the form of a JSON document too. A link with more than 100 records to choose from always has
+  the box, and the filters drawer is as it was.
+
 ## 0.8.1
 
 A small release: on a record page, "and 93 more" after a link to many now shows the rest, 100 at a

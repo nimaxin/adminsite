@@ -1,7 +1,7 @@
 {#- One option among a few is a plain select. One among many is a picker,
     its options in the page, narrowed as you type. So are several, their
     options as chips in the order they were chosen. -#}
-{% if row.field.multiple|default(false) or row.many_choices %}
+{% if row.field.multiple|default(false) or row.choices|length >= admin.min_options_for_dropdown_search %}
   {%- set picker_multiple = row.field.multiple|default(false) -%}
   {%- set picker_options = row.choices -%}
   {%- if picker_multiple -%}

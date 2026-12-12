@@ -7,8 +7,7 @@ import httpx
 from starlette.applications import Starlette
 
 from adminsite import Admin, ModelView
-from adminsite._http.form_rows import SEARCHABLE_OVER
-from adminsite._http.listing import FilterPanel
+from adminsite._http.listing import MIN_OPTIONS_FOR_FILTER_SEARCH, FilterPanel
 from adminsite.database import Database
 from adminsite.filters import (
     BooleanFilter,
@@ -43,12 +42,11 @@ def options(count: int) -> Sequence[FilterOption]:
 
 
 class TestWhenToSearch:
-    def test_more_options_than_the_limit(self) -> None:
-        many = FilterPanel(ChoiceFilter("region"), options(SEARCHABLE_OVER + 1))
-        enough = FilterPanel(ChoiceFilter("region"), options(SEARCHABLE_OVER))
+    def test_from_enough_options(self) -> None:
+        enough = options(MIN_OPTIONS_FOR_FILTER_SEARCH)
 
-        assert many.searchable is True
-        assert enough.searchable is False
+        assert FilterPanel(ChoiceFilter("region"), enough).searchable is True
+        assert FilterPanel(ChoiceFilter("region"), enough[1:]).searchable is False
 
     def test_only_a_list_of_choices(self) -> None:
         typed = FilterPanel(TextFilter("note"), options(50))
@@ -131,6 +129,17 @@ class TestThePanel:
 
         assert "recordPicker" not in panel
         assert panel.count('<input type="checkbox" name="region"') == 5
+
+    async def test_a_short_list_keeps_its_boxes_when_every_dropdown_is_searched(
+        self, database: Database
+    ) -> None:
+        admin = Admin(
+            database, views=[view_with(FEW)], min_options_for_dropdown_search=0
+        )
+        async with serve(admin) as client:
+            page = await client.get("/admin/customers")
+
+        assert "recordPicker" not in panel_of(page.text)
 
     async def test_what_is_typed_is_never_sent(self, database: Database) -> None:
         panel = panel_of(await list_page(database, view_with(COUNTRIES)))

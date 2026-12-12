@@ -130,13 +130,14 @@ form, the filters and the search are unchanged, and an import reads the text bac
 ## Relationships
 
 A relationship shows the linked records' names in the list and a picker in the form, a box that
-narrows the records as you type. A link to one record among 10 or fewer is a plain select instead.
-On a table of more than 100 records the picker searches as you type, twenty records at a time, so
-give the other model's view a `record_title` that tells its records apart.
+narrows the records as you type. A link to one record among a few is
+[a plain select](#when-a-dropdown-has-a-search-box) instead. On a table of more than 100 records
+the picker searches as you type, twenty records at a time, so give the other model's view a
+`record_title` that tells its records apart.
 
 The picker reads through the other model's view, so its `scope_query` and its permissions apply,
-and it searches that view's `searchable_fields`. An `EnumField` gets the same picker over its
-options when it has more than 10, or with `multiple=True`.
+and it searches that view's `searchable_fields`. An `EnumField` with many options, or with
+`multiple=True`, gets the same picker.
 
 ### Keep a link in order
 
@@ -170,6 +171,19 @@ class Config(Base):
         secondary=config_proxies, order_by=config_proxies.c.id
     )
 ```
+
+## When a dropdown has a search box
+
+On a form, a choice or a link to one record with up to 10 options is a plain select. With 11 or
+more it is a picker, which has a search box. `min_options_for_dropdown_search` changes that number
+for the whole admin:
+
+```python
+admin = Admin(engine, views=[OrderView], min_options_for_dropdown_search=0)
+```
+
+With 0 every dropdown has the box, so a link keeps its look as the other table grows. With 20, a
+list of 15 options stays a plain select. [`Admin`][adminsite.Admin] has the details.
 
 ## JSON columns
 
