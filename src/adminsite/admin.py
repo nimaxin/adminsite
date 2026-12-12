@@ -153,6 +153,11 @@ class Admin:
             records each view holds; an empty list, no cards.
         api: True to answer JSON under /-/api, through the same views and
             permissions as the pages.
+        min_options_for_dropdown_search: How many options a dropdown on a
+            form needs to get a search box, which narrows them as you type;
+            11 unless you say. With fewer it is a plain select, and 0 gives
+            every dropdown the box. A link with more than 100 records to
+            choose from always has it.
         session_https_only: True to send the session cookie over HTTPS
             only. Switch it on wherever the admin is served over HTTPS.
         session_max_age: How long the session cookie lasts, in seconds; two
@@ -198,6 +203,7 @@ class Admin:
         plugins: Sequence[Plugin] = (),
         dashboard: Sequence[Widget] | None = None,
         api: bool = False,
+        min_options_for_dropdown_search: int = 11,
         session_https_only: bool = False,
         session_max_age: int | None = 14 * 24 * 3600,
         language: str = "en",
@@ -246,6 +252,7 @@ class Admin:
         self._extra_routes: list[Route | Mount] = []
         # The JSON API at /-/api, off unless asked for.
         self.api = api
+        self.min_options_for_dropdown_search = min_options_for_dropdown_search
         # The language the admin speaks, and the ones people may switch to,
         # each written the usual way, so pt-br finds the catalog for pt-BR.
         self.language = canonical(language)
